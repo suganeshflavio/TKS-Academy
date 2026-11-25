@@ -104,15 +104,43 @@ export function extractImageUrlFromResponse(response: unknown): string {
 }
 
 /**
- * Resolves a relative image URL to an absolute URL pointing to the backend origin.
+ * Resolves an image URL to an accessible URL.
+ * Handles:
+ * - Backend responses returning dummy "http://localhost:5000" when deployed on Vercel/production
+ * - Relative paths like "/uploads/..." or "/api/uploads/..."
+ * - Windows-style backslashes
  */
 export function resolveMediaUrl(rawUrl: string): string {
   if (!rawUrl || typeof rawUrl !== "string") return "";
 
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim();
   if (!trimmed || trimmed === "undefined" || trimmed === "null") return "";
 
-  // Already an absolute URL or data / blob URI
+  const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+  let backendOrigin = "";
+
+  if (apiBase) {
+    try {
+      const parsed = new URL(apiBase, typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
+      backendOrigin = parsed.origin;
+    } catch {
+      backendOrigin = apiBase.replace(/\/api\/?$/, "");
+    }
+  }
+
+  // If backend returned a localhost / 127.0.0.1 dummy host (common when deployed on Vercel without BACKEND_URL set),
+  // replace it with the active backend origin from NEXT_PUBLIC_API_BASE_URL.
+  if (
+    backendOrigin &&
+    !backendOrigin.includes("localhost:5000") &&
+    !backendOrigin.includes("127.0.0.1:5000")
+  ) {
+    trimmed = trimmed
+      .replace(/^https?:\/\/(localhost|127\.0\.0\.1):5000/i, backendOrigin)
+      .replace(/^https?:\/\/(localhost|127\.0\.0\.1):3000/i, backendOrigin);
+  }
+
+  // If it's already an absolute URL (e.g. S3, Cloudinary, or correctly pointed backend)
   if (
     trimmed.startsWith("http://") ||
     trimmed.startsWith("https://") ||
@@ -126,18 +154,6 @@ export function resolveMediaUrl(rawUrl: string): string {
   // Convert Windows backslashes
   const normalizedPath = trimmed.replace(/\\/g, "/");
   const pathWithSlash = normalizedPath.startsWith("/") ? normalizedPath : `/${normalizedPath}`;
-
-  const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
-  let backendOrigin = "";
-
-  if (apiBase) {
-    try {
-      const parsed = new URL(apiBase, typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
-      backendOrigin = parsed.origin;
-    } catch {
-      backendOrigin = apiBase.replace(/\/api\/?$/, "");
-    }
-  }
 
   if (backendOrigin) {
     return `${backendOrigin}${pathWithSlash}`;

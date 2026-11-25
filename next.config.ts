@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
-const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
-let backendOrigin = "http://192.168.1.48:5000";
+const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "https://tks-backend-mauve.vercel.app/api";
+let backendOrigin = "https://tks-backend-mauve.vercel.app";
 try {
   if (apiBase) {
     backendOrigin = new URL(apiBase).origin;
@@ -16,6 +16,10 @@ const nextConfig: NextConfig = {
       {
         source: "/uploads/:path*",
         destination: `${backendOrigin}/uploads/:path*`,
+      },
+      {
+        source: "/api/uploads/:path*",
+        destination: `${backendOrigin}/api/uploads/:path*`,
       },
     ];
   },
