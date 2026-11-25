@@ -1,20 +1,26 @@
 import { appApi } from "../api";
+import { extractImageUrlFromResponse, resolveMediaUrl } from "@/utils/media";
 
 export type UploadedImage = {
   url: string;
   publicId?: string;
+  [key: string]: unknown;
 };
 
 const unwrapUploadedImage = (response: unknown): UploadedImage => {
-  if (response && typeof response === "object" && !Array.isArray(response)) {
-    const data = (response as Record<string, unknown>).data;
+  const rawUrl = extractImageUrlFromResponse(response);
+  const resolvedUrl = resolveMediaUrl(rawUrl);
 
-    if (data && typeof data === "object" && !Array.isArray(data)) {
-      return data as UploadedImage;
-    }
+  if (response && typeof response === "object" && !Array.isArray(response)) {
+    return {
+      ...(response as Record<string, unknown>),
+      url: resolvedUrl || rawUrl,
+    };
   }
 
-  return response as UploadedImage;
+  return {
+    url: resolvedUrl || rawUrl,
+  };
 };
 
 export const uploadsApi = appApi.injectEndpoints({

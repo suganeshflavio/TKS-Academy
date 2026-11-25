@@ -49,9 +49,14 @@ body {
 
 .rte-content img,
 .rich-content img {
+  display: inline-block;
   max-width: 100%;
   max-height: 240px;
+  height: auto;
+  object-fit: contain;
   border-radius: 4px;
+  margin: 4px 0;
+  vertical-align: middle;
 }
 
 .rich-content p {

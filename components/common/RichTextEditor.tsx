@@ -20,6 +20,11 @@ import { MathInline } from "./mathExtension";
 import FormulaEditorModal from "./FormulaEditorModal";
 import { useUploadInlineImageMutation } from "@/store/features/uploadsApi";
 import { getErrorMessage } from "@/utils/error";
+import {
+  extractImageUrlFromResponse,
+  resolveMediaUrl,
+  normalizeHtmlMediaUrls,
+} from "@/utils/media";
 
 const SYMBOLS = [
   "±", "×", "÷", "√", "∞", "π", "θ", "Δ", "Σ", "∫",
@@ -110,13 +115,13 @@ export default function RichTextEditor({ value, onChange, placeholder, minHeight
       StarterKit.configure({
         heading: false,
       }),
-      ImageExtension.configure({ inline: true, allowBase64: false }),
+      ImageExtension.configure({ inline: true, allowBase64: true }),
       Placeholder.configure({ placeholder: placeholder ?? "Type here…" }),
       Superscript,
       Subscript,
       MathInline,
     ],
-    content: value ?? "",
+    content: value ? normalizeHtmlMediaUrls(value) : "",
     onUpdate: ({ editor: currentEditor }) => {
       onChange?.(currentEditor.getHTML());
     },
@@ -124,7 +129,27 @@ export default function RichTextEditor({ value, onChange, placeholder, minHeight
       attributes: {
         class: "rte-content",
       },
-      handlePaste: handleMathPaste,
+      handlePaste: (view, event) => {
+        const files = event.clipboardData?.files;
+        if (files && files.length > 0 && files[0].type.startsWith("image/")) {
+          event.preventDefault();
+          const file = files[0];
+          void (async () => {
+            try {
+              const result = await uploadInlineImage(file).unwrap();
+              const extracted = extractImageUrlFromResponse(result) || result?.url;
+              const finalUrl = resolveMediaUrl(extracted);
+              if (finalUrl) {
+                editor?.chain().focus().setImage({ src: finalUrl }).run();
+              }
+            } catch (err) {
+              message.error(getErrorMessage(err, "Unable to upload pasted image."));
+            }
+          })();
+          return true;
+        }
+        return handleMathPaste(view, event);
+      },
     },
   });
 
@@ -133,7 +158,7 @@ export default function RichTextEditor({ value, onChange, placeholder, minHeight
       return;
     }
 
-    const incoming = value ?? "";
+    const incoming = normalizeHtmlMediaUrls(value ?? "");
 
     if (incoming !== editor.getHTML()) {
       editor.commands.setContent(incoming, { emitUpdate: false });
@@ -155,7 +180,14 @@ export default function RichTextEditor({ value, onChange, placeholder, minHeight
 
       try {
         const result = await uploadInlineImage(file).unwrap();
-        editor.chain().focus().setImage({ src: result.url }).run();
+        const extracted = extractImageUrlFromResponse(result) || result?.url;
+        const finalUrl = resolveMediaUrl(extracted);
+
+        if (!finalUrl) {
+          throw new Error("Upload succeeded, but no valid image URL was received.");
+        }
+
+        editor.chain().focus().setImage({ src: finalUrl }).run();
       } catch (error: unknown) {
         message.error(getErrorMessage(error, "Unable to upload image."));
       }

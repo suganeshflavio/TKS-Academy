@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import DOMPurify from "dompurify";
+import { normalizeHtmlMediaUrls } from "@/utils/media";
 
 interface Props {
   readonly html?: string | null;
@@ -16,7 +17,8 @@ export default function RichContent({ html, fallback = "-", className, style }: 
       return "";
     }
 
-    return DOMPurify.sanitize(html, { ADD_TAGS: ["math", "semantics", "annotation"] });
+    const cleaned = DOMPurify.sanitize(html, { ADD_TAGS: ["math", "semantics", "annotation"] });
+    return normalizeHtmlMediaUrls(cleaned);
   }, [html]);
 
   if (!sanitized) {
