@@ -14,6 +14,9 @@ export type VideoItem = {
   videoFileId?: string;
   videoFileName?: string;
   videoSize?: number;
+  thumbnailFileId?: string | null;
+  thumbnailFileName?: string | null;
+  thumbnailUrl?: string | null;
   topics?: { id: string; name: string }[];
   courses?: { courseId: string; order?: number; isActive?: boolean; course?: { id: string; courseName: string } }[];
 };
@@ -136,6 +139,14 @@ export const videosApi = appApi.injectEndpoints({
       }),
       transformResponse: unwrapVideoUploadUrl,
     }),
+    getVideoThumbnailUploadUrl: builder.mutation<VideoUploadUrlResponse, VideoUploadUrlRequest>({
+      query: (body) => ({
+        url: "/videos/thumbnail-upload-url",
+        method: "POST",
+        body,
+      }),
+      transformResponse: unwrapVideoUploadUrl,
+    }),
   }),
 });
 
@@ -146,4 +157,5 @@ export const {
   useUpdateVideoMutation,
   usePermanentDeleteVideoMutation,
   useGetVideoUploadUrlMutation,
+  useGetVideoThumbnailUploadUrlMutation,
 } = videosApi;

@@ -12,6 +12,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   Upload,
   message,
@@ -22,6 +23,8 @@ import {
   CheckCircleOutlined,
   DeleteOutlined,
   EditOutlined,
+  EyeOutlined,
+  FileImageOutlined,
   LinkOutlined,
   PlusOutlined,
   SearchOutlined,
@@ -34,6 +37,7 @@ import {
   useCreateVideoMutation,
   useGetVideoByIdQuery,
   useGetVideoUploadUrlMutation,
+  useGetVideoThumbnailUploadUrlMutation,
   useGetVideosQuery,
   usePermanentDeleteVideoMutation,
   useUpdateVideoMutation,
@@ -50,6 +54,25 @@ type VideoFormValues = {
 };
 
 const MAX_VIDEO_SIZE_MB = 2048;
+const MAX_THUMBNAIL_SIZE_MB = 10;
+
+const beforeUploadThumbnailFile = (file: File) => {
+  const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+  if (!isImage) {
+    message.error("Only image files (PNG, JPG, WEBP) are allowed.");
+    return Upload.LIST_IGNORE;
+  }
+
+  const isWithinSizeLimit = file.size / 1024 / 1024 <= MAX_THUMBNAIL_SIZE_MB;
+
+  if (!isWithinSizeLimit) {
+    message.error(`Thumbnail must be smaller than ${MAX_THUMBNAIL_SIZE_MB} MB.`);
+    return Upload.LIST_IGNORE;
+  }
+
+  return true;
+};
 
 const beforeUploadVideoFile = (file: File) => {
   const isMp4 = file.name.toLowerCase().endsWith(".mp4") || file.type === "video/mp4";
@@ -146,6 +169,11 @@ export default function Videos() {
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<"active" | "blocked">("active");
   const [viewVideoRecord, setViewVideoRecord] = useState<VideoItem | null>(null);
+  const [viewThumbnailModal, setViewThumbnailModal] = useState<{
+    url: string;
+    title: string;
+    fileName?: string;
+  } | null>(null);
   const [linkTopicVideo, setLinkTopicVideo] = useState<VideoItem | null>(null);
   const [videoUploadResult, setVideoUploadResult] = useState<{
     videoFileId: string;
@@ -153,6 +181,15 @@ export default function Videos() {
     videoSize?: number;
   } | null>(null);
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [videoFileRemoved, setVideoFileRemoved] = useState(false);
+
+  const [thumbnailUploadResult, setThumbnailUploadResult] = useState<{
+    thumbnailFileId: string;
+    thumbnailFileName: string;
+    previewUrl?: string;
+  } | null>(null);
+  const [isUploadingThumbnail, setIsUploadingThumbnail] = useState(false);
+  const [thumbnailFileRemoved, setThumbnailFileRemoved] = useState(false);
 
   const { data, isFetching, refetch } = useGetVideosQuery({
     page,
@@ -174,6 +211,7 @@ export default function Videos() {
   const [updateVideo, { isLoading: isUpdating }] = useUpdateVideoMutation();
   const [permanentDeleteVideo] = usePermanentDeleteVideoMutation();
   const [getVideoUploadUrl] = useGetVideoUploadUrlMutation();
+  const [getVideoThumbnailUploadUrl] = useGetVideoThumbnailUploadUrlMutation();
 
   const total = useMemo(() => pickTotal(data, videos.length), [data, videos.length]);
 
@@ -201,14 +239,30 @@ export default function Videos() {
     };
   }, [editingId, videoDetail]);
 
-  const [videoFileRemoved, setVideoFileRemoved] = useState(false);
   const effectiveVideoUpload = videoUploadResult ?? (videoFileRemoved ? null : existingVideoUpload);
+
+  const existingThumbnailUpload = useMemo(() => {
+    if (!editingId || !videoDetail?.thumbnailFileId || !videoDetail?.thumbnailFileName) {
+      return null;
+    }
+
+    return {
+      thumbnailFileId: videoDetail.thumbnailFileId,
+      thumbnailFileName: videoDetail.thumbnailFileName,
+      previewUrl: videoDetail.thumbnailUrl ?? undefined,
+    };
+  }, [editingId, videoDetail]);
+
+  const effectiveThumbnailUpload =
+    thumbnailUploadResult ?? (thumbnailFileRemoved ? null : existingThumbnailUpload);
 
   const resetModal = () => {
     setOpen(false);
     setEditingId(null);
     setVideoUploadResult(null);
     setVideoFileRemoved(false);
+    setThumbnailUploadResult(null);
+    setThumbnailFileRemoved(false);
     form.resetFields();
   };
 
@@ -225,6 +279,8 @@ export default function Videos() {
       videoFileId: effectiveVideoUpload.videoFileId,
       videoFileName: effectiveVideoUpload.videoFileName,
       videoSize: effectiveVideoUpload.videoSize,
+      thumbnailFileId: effectiveThumbnailUpload?.thumbnailFileId ?? null,
+      thumbnailFileName: effectiveThumbnailUpload?.thumbnailFileName ?? null,
     };
 
     try {
@@ -342,14 +398,166 @@ export default function Videos() {
     }
   };
 
+  const handleThumbnailUploadRequest: NonNullable<UploadProps["customRequest"]> = async ({
+    file,
+    onProgress,
+    onSuccess,
+    onError,
+  }) => {
+    const uploadFile = file as File;
+
+    try {
+      setIsUploadingThumbnail(true);
+
+      const presigned = await getVideoThumbnailUploadUrl({ fileName: uploadFile.name }).unwrap();
+
+      if (!presigned?.uploadUrl) {
+        throw new Error(
+          "The server did not return an upload URL. Check the /videos/thumbnail-upload-url response.",
+        );
+      }
+
+      const b2Response = await new Promise<{ fileId: string; contentLength: number }>(
+        (resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", presigned.uploadUrl);
+
+          Object.entries(presigned.headers ?? {}).forEach(([key, value]) => {
+            xhr.setRequestHeader(key, value);
+          });
+
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) {
+              onProgress?.({ percent: (event.loaded / event.total) * 100 });
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                resolve(JSON.parse(xhr.responseText));
+              } catch {
+                reject(new Error("Unexpected response from storage upload."));
+              }
+            } else {
+              reject(new Error("Upload failed."));
+            }
+          };
+          xhr.onerror = () => reject(new Error("Upload failed."));
+          xhr.send(uploadFile);
+        },
+      );
+
+      const previewUrl = URL.createObjectURL(uploadFile);
+      setThumbnailUploadResult({
+        thumbnailFileId: b2Response.fileId,
+        thumbnailFileName: presigned.fileName,
+        previewUrl,
+      });
+      setThumbnailFileRemoved(false);
+      onSuccess?.(b2Response);
+      message.success("Thumbnail uploaded successfully.");
+    } catch (error: unknown) {
+      onError?.(error as Error);
+      message.error(getErrorMessage(error, "Unable to upload thumbnail."));
+    } finally {
+      setIsUploadingThumbnail(false);
+    }
+  };
+
   const columns: ColumnsType<VideoItem> = [
     {
       title: "Video Name",
       key: "video",
       render: (_, record) => (
-        <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
-          <Text strong>{record.videoName ?? record.title ?? "-"}</Text>
-        </div>
+        <Space align="center" size={12}>
+          {record.thumbnailUrl ? (
+            <Tooltip title="Click to view thumbnail">
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() =>
+                  setViewThumbnailModal({
+                    url: record.thumbnailUrl!,
+                    title: record.videoName ?? record.title ?? "Video",
+                    fileName: record.thumbnailFileName ?? undefined,
+                  })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    setViewThumbnailModal({
+                      url: record.thumbnailUrl!,
+                      title: record.videoName ?? record.title ?? "Video",
+                      fileName: record.thumbnailFileName ?? undefined,
+                    });
+                  }
+                }}
+                style={{
+                  position: "relative",
+                  width: 48,
+                  height: 34,
+                  borderRadius: 4,
+                  overflow: "hidden",
+                  border: "1px solid #d9d9d9",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: "#000",
+                }}
+              >
+                <img
+                  src={record.thumbnailUrl}
+                  alt={record.videoName ?? "Thumbnail"}
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    display: "block",
+                  }}
+                />
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    backgroundColor: "rgba(0, 0, 0, 0.45)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#fff",
+                    opacity: 0,
+                    transition: "opacity 0.2s ease",
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
+                  onMouseLeave={(e) => (e.currentTarget.style.opacity = "0")}
+                >
+                  <EyeOutlined style={{ fontSize: 14 }} />
+                </div>
+              </div>
+            </Tooltip>
+          ) : (
+            <div
+              style={{
+                width: 48,
+                height: 34,
+                borderRadius: 4,
+                backgroundColor: "#f5f5f5",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#bfbfbf",
+                flexShrink: 0,
+                border: "1px solid #f0f0f0",
+              }}
+            >
+              <VideoCameraOutlined style={{ fontSize: 16 }} />
+            </div>
+          )}
+          <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+            <Text strong>{record.videoName ?? record.title ?? "-"}</Text>
+          </div>
+        </Space>
       ),
     },
     {
@@ -537,12 +745,14 @@ export default function Videos() {
                 maxCount={1}
                 beforeUpload={beforeUploadVideoFile}
                 customRequest={handleVideoUploadRequest}
-                defaultFileList={
-                  existingVideoUpload
+                fileList={
+                  effectiveVideoUpload
                     ? [
                         {
                           uid: "-2",
-                          name: existingVideoUpload.videoFileName,
+                          name:
+                            effectiveVideoUpload.videoFileName.split("/").pop() ||
+                            effectiveVideoUpload.videoFileName,
                           status: "done",
                         },
                       ]
@@ -553,9 +763,62 @@ export default function Videos() {
                   setVideoFileRemoved(true);
                 }}
               >
-                <Button icon={<VideoCameraOutlined />} size="small" loading={isUploadingVideo}>
-                  {isUploadingVideo ? "Uploading..." : "Select MP4"}
-                </Button>
+                {!effectiveVideoUpload && (
+                  <Button icon={<VideoCameraOutlined />} size="small" loading={isUploadingVideo}>
+                    {isUploadingVideo ? "Uploading..." : "Select MP4"}
+                  </Button>
+                )}
+              </Upload>
+            </Form.Item>
+
+            <Form.Item label="Thumbnail Image (optional: PNG, JPG, WEBP, max 10 MB)">
+              <Upload
+                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                maxCount={1}
+                listType="picture"
+                beforeUpload={beforeUploadThumbnailFile}
+                customRequest={handleThumbnailUploadRequest}
+                onPreview={(file) => {
+                  const previewUrl =
+                    file.url ||
+                    effectiveThumbnailUpload?.previewUrl ||
+                    (file.originFileObj ? URL.createObjectURL(file.originFileObj) : "");
+                  if (previewUrl) {
+                    setViewThumbnailModal({
+                      url: previewUrl,
+                      title: form.getFieldValue("videoName") || "Thumbnail Preview",
+                      fileName: effectiveThumbnailUpload?.thumbnailFileName,
+                    });
+                  }
+                }}
+                fileList={
+                  effectiveThumbnailUpload
+                    ? [
+                        {
+                          uid: "-3",
+                          name:
+                            effectiveThumbnailUpload.thumbnailFileName.split("/").pop() ||
+                            "thumbnail.png",
+                          status: "done",
+                          url: effectiveThumbnailUpload.previewUrl,
+                        },
+                      ]
+                    : []
+                }
+                onRemove={() => {
+                  setThumbnailUploadResult(null);
+                  setThumbnailFileRemoved(true);
+                }}
+              >
+                {!effectiveThumbnailUpload && (
+                  <Button
+                    icon={<FileImageOutlined />}
+                    size="small"
+                    loading={isUploadingThumbnail}
+                  >
+                    {isUploadingThumbnail ? "Uploading..." : "Select Thumbnail"}
+                  </Button>
+                )}
               </Upload>
             </Form.Item>
 
@@ -580,13 +843,100 @@ export default function Videos() {
           {viewVideoRecord?.videoUrl ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <Text strong>{viewVideoRecord.videoName ?? viewVideoRecord.title ?? "Video"}</Text>
-              <video controls src={viewVideoRecord.videoUrl} style={{ width: "100%", maxHeight: 500 }} />
-              <a href={viewVideoRecord.videoUrl} target="_blank" rel="noopener noreferrer">
-                Open / download video
-              </a>
+              <video
+                controls
+                src={viewVideoRecord.videoUrl}
+                poster={viewVideoRecord.thumbnailUrl ?? undefined}
+                style={{ width: "100%", maxHeight: 500 }}
+              />
+              <Space style={{ display: "flex", justifyContent: "space-between", width: "100%" }}>
+                <a href={viewVideoRecord.videoUrl} target="_blank" rel="noopener noreferrer">
+                  Open / download video
+                </a>
+                {viewVideoRecord.thumbnailUrl && (
+                  <Button
+                    type="link"
+                    icon={<EyeOutlined />}
+                    style={{ padding: 0 }}
+                    onClick={() =>
+                      setViewThumbnailModal({
+                        url: viewVideoRecord.thumbnailUrl!,
+                        title: viewVideoRecord.videoName ?? viewVideoRecord.title ?? "Video",
+                        fileName: viewVideoRecord.thumbnailFileName ?? undefined,
+                      })
+                    }
+                  >
+                    View thumbnail in modal
+                  </Button>
+                )}
+              </Space>
             </div>
           ) : (
             <Text type="secondary">No video uploaded for this record.</Text>
+          )}
+        </Modal>
+
+        <Modal
+          title="View Thumbnail"
+          open={!!viewThumbnailModal}
+          onCancel={() => setViewThumbnailModal(null)}
+          footer={<Button onClick={() => setViewThumbnailModal(null)}>Close</Button>}
+          width={720}
+          centered
+          destroyOnHidden
+        >
+          {viewThumbnailModal?.url ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <Text strong>{viewThumbnailModal.title || "Thumbnail Preview"}</Text>
+              <div
+                style={{
+                  width: "100%",
+                  maxHeight: 520,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: "#1a1a1a",
+                  borderRadius: 8,
+                  overflow: "hidden",
+                  padding: 8,
+                }}
+              >
+                <img
+                  src={viewThumbnailModal.url}
+                  alt={viewThumbnailModal.title || "Thumbnail"}
+                  style={{
+                    maxWidth: "100%",
+                    maxHeight: 500,
+                    objectFit: "contain",
+                    display: "block",
+                    borderRadius: 4,
+                  }}
+                />
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  width: "100%",
+                }}
+              >
+                <Text type="secondary">
+                  {viewThumbnailModal.fileName
+                    ? viewThumbnailModal.fileName.split("/").pop()
+                    : ""}
+                </Text>
+                {/* <a
+                  href={viewThumbnailModal.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open original in new tab
+                </a> */}
+              </div>
+            </div>
+          ) : (
+            <Text type="secondary">No thumbnail available.</Text>
           )}
         </Modal>
       </Card>
