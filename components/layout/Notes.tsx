@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Card,
@@ -17,7 +17,7 @@ import {
   message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import type { UploadFile } from "antd";
+import type { UploadFile, UploadProps } from "antd";
 import {
   CheckCircleOutlined,
   DeleteOutlined,
@@ -35,6 +35,7 @@ import {
   useCreateNotesMutation,
   useGetNotesByIdQuery,
   useGetNotesListQuery,
+  useGetNotesUploadUrlMutation,
   usePermanentDeleteNotesMutation,
   useUpdateNotesMutation,
 } from "@/store/features/notesApi";
@@ -46,7 +47,6 @@ const { Title, Text } = Typography;
 type NotesFormValues = {
   title: string;
   description?: string;
-  file?: UploadFile[];
 };
 
 const MAX_FILE_SIZE_MB = 50;
@@ -66,7 +66,7 @@ const beforeUploadFile = (file: File) => {
     return Upload.LIST_IGNORE;
   }
 
-  return false;
+  return true;
 };
 
 const pickNotesList = (payload: unknown): NotesItem[] => {
@@ -115,6 +115,16 @@ export default function Notes() {
   const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<"active" | "blocked">("active");
   const [linkTopicNotes, setLinkTopicNotes] = useState<NotesItem | null>(null);
+  const [notesUploadResult, setNotesUploadResult] = useState<{
+    notesFileId: string;
+    notesFileName: string;
+    notesUrl?: string;
+  } | null>(null);
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
+  const [notesFileRemoved, setNotesFileRemoved] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState<UploadFile | null>(null);
+  const activeUploadXhrRef = useRef<XMLHttpRequest | null>(null);
+  const uploadAttemptRef = useRef(0);
 
   const { data, isFetching, refetch } = useGetNotesListQuery({
     page,
@@ -134,57 +144,176 @@ export default function Notes() {
   const [createNotes, { isLoading: isCreating }] = useCreateNotesMutation();
   const [updateNotes, { isLoading: isUpdating }] = useUpdateNotesMutation();
   const [permanentDeleteNotes] = usePermanentDeleteNotesMutation();
+  const [getNotesUploadUrl] = useGetNotesUploadUrlMutation();
 
   useEffect(() => {
-    if (!notesDetail || !editingId) {
+    if (!notesDetail || !editingId || notesDetail.id !== editingId) {
       return;
     }
 
     form.setFieldsValue({
       title: notesDetail.title ?? "",
       description: notesDetail.description,
-      file: notesDetail.notesUrl
-        ? [
-            {
-              uid: "-1",
-              name: notesDetail.notesFileName ?? "notes.pdf",
-              status: "done",
-              url: notesDetail.notesUrl,
-            },
-          ]
-        : [],
     });
   }, [editingId, form, notesDetail]);
 
+  const existingNotesUpload = useMemo(() => {
+    if (
+      !editingId ||
+      notesDetail?.id !== editingId ||
+      (!notesDetail.notesFileName && !notesDetail.notesUrl)
+    ) {
+      return null;
+    }
+
+    return {
+      notesFileId: notesDetail.notesFileId,
+      notesFileName: notesDetail.notesFileName ?? "notes.pdf",
+      notesUrl: notesDetail.notesUrl,
+    };
+  }, [editingId, notesDetail]);
+
+  const effectiveNotesUpload =
+    notesUploadResult ?? (notesFileRemoved ? null : existingNotesUpload);
+
+  const cancelActivePdfUpload = () => {
+    uploadAttemptRef.current += 1;
+    activeUploadXhrRef.current?.abort();
+    activeUploadXhrRef.current = null;
+    setUploadingFile(null);
+    setIsUploadingPdf(false);
+  };
+
   const resetModal = () => {
+    cancelActivePdfUpload();
     setOpen(false);
     setEditingId(null);
+    setNotesUploadResult(null);
+    setNotesFileRemoved(false);
     form.resetFields();
   };
 
+  const handlePdfUploadRequest: NonNullable<UploadProps["customRequest"]> = async ({
+    file,
+    onProgress,
+    onSuccess,
+    onError,
+  }) => {
+    const uploadFile = file as File;
+    const uploadId = ++uploadAttemptRef.current;
+
+    try {
+      setIsUploadingPdf(true);
+      setUploadingFile({
+        uid: (file as UploadFile).uid || "-uploading",
+        name: uploadFile.name,
+        status: "uploading",
+        percent: 0,
+      });
+
+      const presigned = await getNotesUploadUrl({ fileName: uploadFile.name }).unwrap();
+
+      if (uploadAttemptRef.current !== uploadId) {
+        return;
+      }
+
+      if (!presigned?.uploadUrl) {
+        throw new Error(
+          "The server did not return an upload URL. Check the /notes/upload-url response.",
+        );
+      }
+
+      const b2Response = await new Promise<{ fileId: string }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        activeUploadXhrRef.current = xhr;
+        xhr.open("POST", presigned.uploadUrl);
+
+        Object.entries(presigned.headers ?? {}).forEach(([key, value]) => {
+          xhr.setRequestHeader(key, value);
+        });
+
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            const percent = Math.round((event.loaded / event.total) * 100);
+            onProgress?.({ percent });
+            setUploadingFile((prev) => (prev ? { ...prev, percent } : prev));
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText));
+            } catch {
+              reject(new Error("Unexpected response from storage upload."));
+            }
+          } else {
+            reject(new Error("Upload failed."));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Upload failed."));
+        xhr.onabort = () => reject(new DOMException("Upload aborted", "AbortError"));
+        xhr.send(uploadFile);
+      });
+
+      if (uploadAttemptRef.current !== uploadId) {
+        return;
+      }
+
+      setNotesUploadResult({
+        notesFileId: b2Response.fileId,
+        notesFileName: presigned.fileName,
+      });
+      setNotesFileRemoved(false);
+      onSuccess?.(b2Response);
+      message.success("PDF uploaded successfully.");
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      if (uploadAttemptRef.current !== uploadId) {
+        return;
+      }
+      onError?.(error as Error);
+      message.error(getErrorMessage(error, "Unable to upload PDF."));
+    } finally {
+      if (uploadAttemptRef.current === uploadId) {
+        activeUploadXhrRef.current = null;
+        setUploadingFile(null);
+        setIsUploadingPdf(false);
+      }
+    }
+  };
+
   const onSubmit = async (values: NotesFormValues) => {
-    const formData = new FormData();
-    formData.append("title", values.title.trim());
-    if (values.description?.trim()) {
-      formData.append("description", values.description.trim());
+    if (isUploadingPdf) {
+      message.warning("Please wait for the PDF upload to finish.");
+      return;
     }
 
-    const uploadedFile = values.file?.[0]?.originFileObj;
-    if (uploadedFile) {
-      formData.append("file", uploadedFile);
-    }
-
-    if (!editingId && !uploadedFile) {
+    if (!effectiveNotesUpload || (!editingId && !notesUploadResult)) {
       message.error("Upload a PDF before saving.");
       return;
     }
 
+    const trimmedDescription = values.description?.trim();
+    const body: Partial<NotesItem> = {
+      title: values.title.trim(),
+      ...(trimmedDescription ? { description: trimmedDescription } : {}),
+      ...(notesUploadResult
+        ? {
+            notesFileId: notesUploadResult.notesFileId,
+            notesFileName: notesUploadResult.notesFileName,
+          }
+        : {}),
+    };
+
     try {
       if (editingId) {
-        await updateNotes({ id: editingId, body: formData }).unwrap();
+        await updateNotes({ id: editingId, body }).unwrap();
         message.success("Notes updated successfully.");
       } else {
-        await createNotes(formData).unwrap();
+        await createNotes(body).unwrap();
         message.success("Notes created successfully.");
       }
 
@@ -391,6 +520,7 @@ export default function Notes() {
           onCancel={resetModal}
           onOk={() => form.submit()}
           confirmLoading={isCreating || isUpdating || isLoadingNotesDetail}
+          okButtonProps={{ disabled: isUploadingPdf }}
           centered
           destroyOnHidden
         >
@@ -403,16 +533,41 @@ export default function Notes() {
               <Input.TextArea rows={3} placeholder="Optional description" />
             </Form.Item>
 
-            <Form.Item
-              name="file"
-              label="PDF Notes (max 50 MB)"
-              valuePropName="fileList"
-              getValueFromEvent={(event) => (Array.isArray(event) ? event : event?.fileList)}
-            >
-              <Upload accept=".pdf" maxCount={1} beforeUpload={beforeUploadFile}>
-                <Button icon={<UploadOutlined />} size="small">
-                  Select PDF
-                </Button>
+            <Form.Item label="PDF Notes (max 50 MB)" required>
+              <Upload
+                accept=".pdf,application/pdf"
+                maxCount={1}
+                beforeUpload={beforeUploadFile}
+                customRequest={handlePdfUploadRequest}
+                fileList={
+                  uploadingFile
+                    ? [uploadingFile]
+                    : effectiveNotesUpload
+                      ? [
+                          {
+                            uid: "-1",
+                            name:
+                              effectiveNotesUpload.notesFileName.split("/").pop() ||
+                              effectiveNotesUpload.notesFileName,
+                            status: "done",
+                            ...(effectiveNotesUpload.notesUrl
+                              ? { url: effectiveNotesUpload.notesUrl }
+                              : {}),
+                          },
+                        ]
+                      : []
+                }
+                onRemove={() => {
+                  cancelActivePdfUpload();
+                  setNotesUploadResult(null);
+                  setNotesFileRemoved(true);
+                }}
+              >
+                {!effectiveNotesUpload && !uploadingFile && (
+                  <Button icon={<UploadOutlined />} size="small" loading={isUploadingPdf}>
+                    {isUploadingPdf ? "Uploading..." : "Select PDF"}
+                  </Button>
+                )}
               </Upload>
             </Form.Item>
           </Form>

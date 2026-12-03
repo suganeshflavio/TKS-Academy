@@ -21,6 +21,16 @@ type NotesQueryParams = {
   search?: string;
 };
 
+export type NotesUploadUrlRequest = {
+  fileName: string;
+};
+
+export type NotesUploadUrlResponse = {
+  uploadUrl: string;
+  fileName: string;
+  headers: Record<string, string>;
+};
+
 const unwrapNotes = (response: unknown): NotesItem => {
   if (response && typeof response === "object" && !Array.isArray(response)) {
     const data = (response as Record<string, unknown>).data;
@@ -55,6 +65,18 @@ const unwrapNotesList = (response: unknown): PaginatedResponse<NotesItem> => {
   return { data: [] };
 };
 
+const unwrapNotesUploadUrl = (response: unknown): NotesUploadUrlResponse => {
+  if (response && typeof response === "object" && !Array.isArray(response)) {
+    const data = (response as Record<string, unknown>).data;
+
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      return data as NotesUploadUrlResponse;
+    }
+  }
+
+  return response as NotesUploadUrlResponse;
+};
+
 export const notesApi = appApi.injectEndpoints({
   endpoints: (builder) => ({
     getNotesList: builder.query<PaginatedResponse<NotesItem>, NotesQueryParams>({
@@ -70,7 +92,7 @@ export const notesApi = appApi.injectEndpoints({
       transformResponse: unwrapNotesList,
       providesTags: ["Notes"],
     }),
-    createNotes: builder.mutation<NotesItem, FormData>({
+    createNotes: builder.mutation<NotesItem, Partial<NotesItem> | FormData>({
       query: (body) => ({
         url: "/notes",
         method: "POST",
@@ -78,6 +100,14 @@ export const notesApi = appApi.injectEndpoints({
       }),
       transformResponse: unwrapNotes,
       invalidatesTags: ["Notes"],
+    }),
+    getNotesUploadUrl: builder.mutation<NotesUploadUrlResponse, NotesUploadUrlRequest>({
+      query: (body) => ({
+        url: "/notes/upload-url",
+        method: "POST",
+        body,
+      }),
+      transformResponse: unwrapNotesUploadUrl,
     }),
     getNotesById: builder.query<NotesItem, string>({
       query: (id) => ({
@@ -109,6 +139,7 @@ export const notesApi = appApi.injectEndpoints({
 export const {
   useGetNotesListQuery,
   useCreateNotesMutation,
+  useGetNotesUploadUrlMutation,
   useGetNotesByIdQuery,
   useUpdateNotesMutation,
   usePermanentDeleteNotesMutation,
