@@ -55,6 +55,7 @@ export const appApi = createApi({
     "Topic",
     "Notes",
     "Enquiry",
+    "WatchHistory",
   ],
   endpoints: () => ({}),
 });

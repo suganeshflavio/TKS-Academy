@@ -4,8 +4,10 @@ import React, { useEffect, useState } from "react";
 import {
   BookOutlined,
   CommentOutlined,
+  DashboardOutlined,
   FileTextOutlined,
   FormOutlined,
+  HistoryOutlined,
   MailOutlined,
   ReadOutlined,
   MenuFoldOutlined,
@@ -16,12 +18,14 @@ import {
   VideoCameraAddOutlined,
 } from "@ant-design/icons";
 import type { MenuProps } from "antd";
+import DashboardOverview from "@/components/layout/DashboardOverview";
 import CoursePage from "@/components/layout/Course";
 import Curriculum from "@/components/layout/Curriculum";
 import Videos from "@/components/layout/Videos";
 import Notes from "@/components/layout/Notes";
 import McqTests from "@/components/layout/McqTests";
 import Userlist from "@/components/layout/Userlist";
+import WatchHistory from "@/components/layout/WatchHistory";
 import Comments from "@/components/layout/Comments";
 import Enquiries from "@/components/layout/Enquiries";
 import Testimonials from "@/components/layout/Testimonials";
@@ -60,6 +64,7 @@ function getItem(
 }
 
 const items: MenuItem[] = [
+  getItem("Overview", "0", <DashboardOutlined />),
   getItem("Content Library", "sub1", <BookOutlined />, [
     getItem("Curriculum", "1", <ReadOutlined />),
     getItem("Videos", "2", <VideoCameraAddOutlined />),
@@ -69,6 +74,7 @@ const items: MenuItem[] = [
   getItem("Courses", "9", <ReadOutlined />),
   getItem("User Details", "sub2", <UserOutlined />, [
     getItem("User List", "4", <UserOutlined />),
+    getItem("Watch History", "11", <HistoryOutlined />),
     // getItem("Payment List", "5", <CreditCardOutlined />),
   ]),
   getItem("Engagement", "sub3", <CommentOutlined />, [
@@ -78,6 +84,18 @@ const items: MenuItem[] = [
   ]),
 ];
 
+const PARENT_SUBMENU_BY_KEY: Record<string, string> = {
+  "1": "sub1",
+  "2": "sub1",
+  "3": "sub1",
+  "8": "sub1",
+  "4": "sub2",
+  "11": "sub2",
+  "6": "sub3",
+  "7": "sub3",
+  "10": "sub3",
+};
+
 const App: React.FC = () => {
   const router = useRouter();
   const dispatch = useAppDispatch();
@@ -85,8 +103,17 @@ const App: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
   const { useBreakpoint } = Grid;
   const screens = useBreakpoint();
-  const [selectedMenu, setSelectedMenu] = useState("1");
+  const [selectedMenu, setSelectedMenu] = useState("0");
+  const [openKeys, setOpenKeys] = useState<string[]>(["sub1", "sub2", "sub3"]);
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const navigateToSection = (key: string) => {
+    setSelectedMenu(key);
+    const parentSub = PARENT_SUBMENU_BY_KEY[key];
+    if (parentSub) {
+      setOpenKeys((prev) => (prev.includes(parentSub) ? prev : [...prev, parentSub]));
+    }
+  };
 
   useEffect(() => {
     const activeToken = token ?? getToken();
@@ -100,6 +127,9 @@ const App: React.FC = () => {
   const isMobile = !screens.lg;
   const renderContent = () => {
     switch (selectedMenu) {
+      case "0":
+        return <DashboardOverview onNavigate={navigateToSection} />;
+
       case "1":
         return <Curriculum />;
 
@@ -118,6 +148,9 @@ const App: React.FC = () => {
       case "4":
         return <Userlist />;
 
+      case "11":
+        return <WatchHistory />;
+
       case "6":
         return <Comments />;
 
@@ -128,7 +161,7 @@ const App: React.FC = () => {
         return <Enquiries />;
 
       default:
-        return <Curriculum />;
+        return <DashboardOverview onNavigate={navigateToSection} />;
     }
   };
   const userMenu = {
@@ -184,31 +217,42 @@ const App: React.FC = () => {
 
       <Menu
         theme="dark"
-        defaultSelectedKeys={["1"]}
         mode="inline"
         items={items}
         selectedKeys={[selectedMenu]}
+        openKeys={collapsed ? undefined : openKeys}
+        onOpenChange={(keys) => setOpenKeys(keys)}
         style={{
           background: "#06180C",
           border: "none",
-          padding: "12px 6px",
+          padding: "12px 6px 56px",
         }}
-        onClick={({ key }) => setSelectedMenu(key)}
+        onClick={({ key }) => navigateToSection(key)}
       />
     </>
   );
 
   return (
-    <Layout style={{ minHeight: "100vh" }}>
+    <Layout hasSider style={{ minHeight: "100vh" }}>
       {/* Desktop Sidebar */}
       {!isMobile && (
         <Sider
           collapsible
           collapsed={collapsed}
           onCollapse={setCollapsed}
+          width={200}
+          collapsedWidth={80}
           style={{
             background: "#06180C",
             borderRight: "1px solid rgba(200, 138, 38, 0.15)",
+            position: "fixed",
+            left: 0,
+            top: 0,
+            bottom: 0,
+            height: "100vh",
+            overflowY: "auto",
+            overflowX: "hidden",
+            zIndex: 100,
           }}
         >
           {SidebarContent}
@@ -256,16 +300,25 @@ const App: React.FC = () => {
             mode="inline"
             items={items}
             selectedKeys={[selectedMenu]}
+            openKeys={openKeys}
+            onOpenChange={(keys) => setOpenKeys(keys)}
             style={{ background: "#06180C", border: "none", padding: "12px 6px" }}
             onClick={({ key }) => {
-              setSelectedMenu(key);
+              navigateToSection(key);
               setMobileOpen(false);
             }}
           />
         </Drawer>
       )}
 
-      <Layout>
+      <Layout
+        style={{
+          marginLeft: isMobile ? 0 : collapsed ? 80 : 200,
+          minHeight: "100vh",
+          minWidth: 0,
+          transition: "margin-left 0.2s ease",
+        }}
+      >
         {/* Header */}
         <Header
           style={{
@@ -276,6 +329,9 @@ const App: React.FC = () => {
             alignItems: "center",
             borderBottom: "1px solid #E5E7EB",
             boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
+            position: "sticky",
+            top: 0,
+            zIndex: 99,
           }}
         >
           {/* Left Side */}

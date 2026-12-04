@@ -21,12 +21,18 @@ const unwrapTestimonial = (response: unknown): TestimonialItem => {
   return response as TestimonialItem;
 };
 
+export type TestimonialsQueryParams = {
+  page?: number;
+  limit?: number;
+};
+
 export const testimonialsApi = appApi.injectEndpoints({
   endpoints: (builder) => ({
-    getTestimonials: builder.query<unknown, void>({
-      query: () => ({
+    getTestimonials: builder.query<unknown, TestimonialsQueryParams | void>({
+      query: (params) => ({
         url: "/testimonials",
         method: "GET",
+        ...(params ? { params } : {}),
       }),
       providesTags: ["Testimonial"],
     }),
